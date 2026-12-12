@@ -178,6 +178,13 @@ jobs:
                   settings.setMediaPlaybackRequiresUserGesture(false);
 
                   webView.setWebViewClient(new WebViewClient());
+                  webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
+                      if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                          Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                          startActivity(intent);
+                      }
+                  });
+
                   webView.setWebChromeClient(new WebChromeClient() {
                       @Override
                       public void onPermissionRequest(final PermissionRequest request) {
