@@ -254,6 +254,7 @@ jobs:
           $BUILD_TOOLS/apksigner sign --ks release.jks --ks-pass pass:android123 \
             --key-pass pass:android123 --out $APK_FINAL $APK_ALIGNED
 
+          # Upload finished APK to public_apks/<build_id>.apk
           python3 -c "
           import json, urllib.request, os, base64
           token = os.environ['GH_TOKEN']
@@ -270,6 +271,7 @@ jobs:
           urllib.request.urlopen(req)
           "
 
+          # Clean up temporary build input files
           for f in index.html icon.png; do
             INFO=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/$f")
             SHA=$(echo "$INFO" | python3 -c "import sys, json; print(json.load(sys.stdin).get('sha', ''))")
@@ -279,3 +281,31 @@ jobs:
                 "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/$f"
             fi
           done
+
+          # Auto-delete APKs older than 1 hour (3600 seconds) from public_apks/
+          python3 -c "
+          import json, urllib.request, os, time
+          token = os.environ['GH_TOKEN']
+          repo = os.environ['REPO']
+          req = urllib.request.Request(
+              f'https://api.github.com/repos/{repo}/contents/public_apks',
+              headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'}
+          )
+          try:
+              files = json.loads(urllib.request.urlopen(req).read().decode('utf-8'))
+              now = time.time()
+              for f in files:
+                  name = f.get('name', '')
+                  if name.startswith('build_') and name.endswith('.apk'):
+                      ts = int(name.split('_')[1]) / 1000.0
+                      if now - ts > 3600:
+                          del_req = urllib.request.Request(
+                              f'https://api.github.com/repos/{repo}/contents/public_apks/{name}',
+                              data=json.dumps({'message': f'Auto-clean expired {name}', 'sha': f['sha']}).encode('utf-8'),
+                              headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'},
+                              method='DELETE'
+                          )
+                          urllib.request.urlopen(del_req)
+          except Exception as e:
+              print('Cleanup skipped:', e)
+          "
