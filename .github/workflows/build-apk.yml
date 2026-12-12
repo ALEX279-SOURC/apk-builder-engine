@@ -44,6 +44,7 @@ jobs:
           mkdir -p app/src/main/res/mipmap-xxxhdpi
           mkdir -p app/src/main/assets
 
+          # Download uploaded HTML and Icon payloads from GitHub
           curl -s -f -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github.raw+json" \
             "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/index.html" -o payload/index.html || rm -f payload/index.html
@@ -52,6 +53,7 @@ jobs:
             -H "Accept: application/vnd.github.raw+json" \
             "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/icon.png" -o payload/icon.png || rm -f payload/icon.png
 
+          # 1. Bundle uploaded HTML if present, otherwise wrap live URL
           if [ -s "payload/index.html" ]; then
             cp payload/index.html app/src/main/assets/index.html
             LOAD_TARGET="file:///android_asset/index.html"
@@ -59,12 +61,14 @@ jobs:
             LOAD_TARGET="${{ github.event.inputs.target_url }}"
           fi
 
+          # 2. Convert ANY uploaded image (JPG/JPEG/WEBP/PNG) to valid 192x192 PNG icon
           if [ -s "payload/icon.png" ]; then
-            cp payload/icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+            python3 -c "from PIL import Image; Image.open('payload/icon.png').convert('RGBA').resize((192, 192)).save('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', 'PNG')"
           else
-            python3 -c "from PIL import Image; Image.new('RGBA', (192, 192), (16, 185, 129, 255)).save('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png')"
+            python3 -c "from PIL import Image; Image.new('RGBA', (192, 192), (16, 185, 129, 255)).save('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', 'PNG')"
           fi
 
+          # 3. Create Gradle configuration files
           cat <<EOF > settings.gradle
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
@@ -109,12 +113,14 @@ jobs:
           }
           EOF
 
+          # 4. Create strings.xml
           cat <<EOF > app/src/main/res/values/strings.xml
           <resources>
               <string name="app_name">${{ github.event.inputs.app_name }}</string>
           </resources>
           EOF
 
+          # 5. Create AndroidManifest.xml
           cat <<EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -142,6 +148,7 @@ jobs:
           </manifest>
           EOF
 
+          # 6. Create MainActivity.java with File Chooser & WebRTC permission support
           cat <<EOF > app/src/main/java/$PKG_PATH/MainActivity.java
           package ${{ github.event.inputs.package_id }};
 
@@ -252,14 +259,12 @@ jobs:
             --key-pass pass:android123 --out $APK_FINAL $APK_ALIGNED
 
           # Upload finished APK to public_apks/<build_id>.apk for direct 1-tap download
-          B64_APK=$(base64 -w 0 $APK_FINAL)
           python3 -c "
-          import json, urllib.request, os
+          import json, urllib.request, os, base64
           token = os.environ['GH_TOKEN']
           repo = os.environ['REPO']
           bid = os.environ['BUILD_ID']
           with open('app-release-signed.apk', 'rb') as f:
-              import base64
               b64 = base64.b64encode(f.read()).decode('utf-8')
           req = urllib.request.Request(
               f'https://api.github.com/repos/{repo}/contents/public_apks/{bid}.apk',
