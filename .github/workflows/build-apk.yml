@@ -174,6 +174,7 @@ jobs:
               private ValueCallback<Uri[]> fileUploadCallback;
               private static final int FILE_CHOOSER_REQ_CODE = 1001;
               private long lastDownloadId = -1L;
+              private boolean lastDownloadIsApk = false;
 
               private final BroadcastReceiver downloadReceiver = new BroadcastReceiver() {
                   @Override
@@ -182,8 +183,7 @@ jobs:
                       if (id == lastDownloadId) {
                           DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
                           Uri downloadedUri = dm.getUriForDownloadedFile(id);
-                          String mime = dm.getMimeTypeForDownloadedFile(id);
-                          if (downloadedUri != null && "application/vnd.android.package-archive".equals(mime)) {
+                          if (downloadedUri != null && lastDownloadIsApk) {
                               Intent installIntent = new Intent(Intent.ACTION_VIEW);
                               installIntent.setDataAndType(downloadedUri, "application/vnd.android.package-archive");
                               installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -220,11 +220,27 @@ jobs:
                   webView.setWebViewClient(new WebViewClient());
                   webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
                       if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
-                          String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
-                          DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+                          Uri parsedUri = Uri.parse(url);
+                          String fragment = parsedUri.getFragment();
+                          String cleanPath = parsedUri.getLastPathSegment();
+                          String fileName;
+
+                          if (fragment != null && !fragment.trim().isEmpty()) {
+                              fileName = fragment.trim();
+                              lastDownloadIsApk = fileName.toLowerCase().endsWith(".apk");
+                          } else if (cleanPath != null && cleanPath.toLowerCase().endsWith(".apk")) {
+                              fileName = cleanPath;
+                              lastDownloadIsApk = true;
+                          } else {
+                              fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
+                              lastDownloadIsApk = fileName.toLowerCase().endsWith(".apk");
+                          }
+
+                          String cleanDownloadUrl = url.contains("#") ? url.substring(0, url.indexOf('#')) : url;
+                          DownloadManager.Request request = new DownloadManager.Request(Uri.parse(cleanDownloadUrl));
                           request.setTitle(fileName);
                           request.setDescription("Downloading inside app...");
-                          if (fileName.endsWith(".apk")) {
+                          if (lastDownloadIsApk) {
                               request.setMimeType("application/vnd.android.package-archive");
                           }
                           request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
