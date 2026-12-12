@@ -6,6 +6,7 @@ on:
       build_id:
         description: 'Unique Build ID'
         required: true
+        default: 'manual_test'
       app_name:
         description: 'Display Name of the App'
         required: true
@@ -17,7 +18,7 @@ on:
       target_url:
         description: 'Live URL (leave empty if using uploaded index.html)'
         required: false
-        default: ''
+        default: 'https://example.com'
 
 jobs:
   build:
@@ -31,12 +32,14 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Fetch Payloads & Generate Android Project
+      - name: Install Image Converter & Generate Project
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BUILD_ID: ${{ github.event.inputs.build_id }}
         run: |
+          pip install -q pillow || sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+
           PKG_PATH=$(echo "${{ github.event.inputs.package_id }}" | tr '.' '/')
           mkdir -p payload
           mkdir -p app/src/main/java/$PKG_PATH
@@ -44,7 +47,6 @@ jobs:
           mkdir -p app/src/main/res/mipmap-xxxhdpi
           mkdir -p app/src/main/assets
 
-          # Download uploaded HTML and Icon payloads from GitHub
           curl -s -f -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github.raw+json" \
             "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/index.html" -o payload/index.html || rm -f payload/index.html
@@ -53,7 +55,6 @@ jobs:
             -H "Accept: application/vnd.github.raw+json" \
             "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/icon.png" -o payload/icon.png || rm -f payload/icon.png
 
-          # 1. Bundle uploaded HTML if present, otherwise wrap live URL
           if [ -s "payload/index.html" ]; then
             cp payload/index.html app/src/main/assets/index.html
             LOAD_TARGET="file:///android_asset/index.html"
@@ -61,14 +62,12 @@ jobs:
             LOAD_TARGET="${{ github.event.inputs.target_url }}"
           fi
 
-          # 2. Convert ANY uploaded image (JPG/JPEG/WEBP/PNG) to valid 192x192 PNG icon
           if [ -s "payload/icon.png" ]; then
             python3 -c "from PIL import Image; Image.open('payload/icon.png').convert('RGBA').resize((192, 192)).save('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', 'PNG')"
           else
             python3 -c "from PIL import Image; Image.new('RGBA', (192, 192), (16, 185, 129, 255)).save('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', 'PNG')"
           fi
 
-          # 3. Create Gradle configuration files
           cat <<EOF > settings.gradle
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
@@ -113,14 +112,12 @@ jobs:
           }
           EOF
 
-          # 4. Create strings.xml
           cat <<EOF > app/src/main/res/values/strings.xml
           <resources>
               <string name="app_name">${{ github.event.inputs.app_name }}</string>
           </resources>
           EOF
 
-          # 5. Create AndroidManifest.xml
           cat <<EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -148,7 +145,6 @@ jobs:
           </manifest>
           EOF
 
-          # 6. Create MainActivity.java with File Chooser & WebRTC permission support
           cat <<EOF > app/src/main/java/$PKG_PATH/MainActivity.java
           package ${{ github.event.inputs.package_id }};
 
@@ -258,7 +254,6 @@ jobs:
           $BUILD_TOOLS/apksigner sign --ks release.jks --ks-pass pass:android123 \
             --key-pass pass:android123 --out $APK_FINAL $APK_ALIGNED
 
-          # Upload finished APK to public_apks/<build_id>.apk for direct 1-tap download
           python3 -c "
           import json, urllib.request, os, base64
           token = os.environ['GH_TOKEN']
@@ -275,7 +270,6 @@ jobs:
           urllib.request.urlopen(req)
           "
 
-          # Clean up temporary build input files
           for f in index.html icon.png; do
             INFO=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/$f")
             SHA=$(echo "$INFO" | python3 -c "import sys, json; print(json.load(sys.stdin).get('sha', ''))")
