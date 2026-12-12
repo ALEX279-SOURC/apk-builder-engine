@@ -3,6 +3,9 @@ name: Build Custom APK
 on:
   workflow_dispatch:
     inputs:
+      build_id:
+        description: 'Unique Build ID'
+        required: true
       app_name:
         description: 'Display Name of the App'
         required: true
@@ -20,7 +23,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     steps:
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -28,10 +31,11 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Fetch Payloads & Generate Android WebView Project
+      - name: Fetch Payloads & Generate Android Project
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          BUILD_ID: ${{ github.event.inputs.build_id }}
         run: |
           PKG_PATH=$(echo "${{ github.event.inputs.package_id }}" | tr '.' '/')
           mkdir -p payload
@@ -40,16 +44,14 @@ jobs:
           mkdir -p app/src/main/res/mipmap-xxxhdpi
           mkdir -p app/src/main/assets
 
-          # Download payload files directly via GitHub API
           curl -s -f -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github.raw+json" \
-            "https://api.github.com/repos/$REPO/contents/payload/index.html" -o payload/index.html || rm -f payload/index.html
+            "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/index.html" -o payload/index.html || rm -f payload/index.html
 
           curl -s -f -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github.raw+json" \
-            "https://api.github.com/repos/$REPO/contents/payload/icon.png" -o payload/icon.png || rm -f payload/icon.png
+            "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/icon.png" -o payload/icon.png || rm -f payload/icon.png
 
-          # 1. Copy uploaded HTML if present, else fallback to URL redirect
           if [ -s "payload/index.html" ]; then
             cp payload/index.html app/src/main/assets/index.html
             LOAD_TARGET="file:///android_asset/index.html"
@@ -57,14 +59,12 @@ jobs:
             LOAD_TARGET="${{ github.event.inputs.target_url }}"
           fi
 
-          # 2. Copy custom icon if uploaded, else generate a default green square icon
           if [ -s "payload/icon.png" ]; then
             cp payload/icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
           else
             python3 -c "from PIL import Image; Image.new('RGBA', (192, 192), (16, 185, 129, 255)).save('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png')"
           fi
 
-          # 3. Create settings.gradle & root build.gradle
           cat <<EOF > settings.gradle
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
@@ -83,7 +83,6 @@ jobs:
           }
           EOF
 
-          # 4. Create zero-dependency app/build.gradle
           cat <<EOF > app/build.gradle
           plugins {
               id 'com.android.application'
@@ -110,14 +109,12 @@ jobs:
           }
           EOF
 
-          # 5. Create strings.xml
           cat <<EOF > app/src/main/res/values/strings.xml
           <resources>
               <string name="app_name">${{ github.event.inputs.app_name }}</string>
           </resources>
           EOF
 
-          # 6. Create AndroidManifest.xml
           cat <<EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -145,7 +142,6 @@ jobs:
           </manifest>
           EOF
 
-          # 7. Create MainActivity.java with native File Picker (onShowFileChooser) support
           cat <<EOF > app/src/main/java/$PKG_PATH/MainActivity.java
           package ${{ github.event.inputs.package_id }};
 
@@ -230,13 +226,17 @@ jobs:
           }
           EOF
 
-      - name: Initialize Gradle & Build Unsigned Release APK
+      - name: Build Unsigned Release APK
         run: |
           gradle wrapper --gradle-version 8.5
           chmod +x gradlew
           ./gradlew assembleRelease
 
-      - name: Sign APK with Auto-Generated Release Keystore
+      - name: Sign & Publish Direct Download APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BUILD_ID: ${{ github.event.inputs.build_id }}
         run: |
           APK_IN="app/build/outputs/apk/release/app-release-unsigned.apk"
           APK_ALIGNED="app/build/outputs/apk/release/aligned.apk"
@@ -244,15 +244,39 @@ jobs:
 
           keytool -genkey -v -keystore release.jks -keyalg RSA -keysize 2048 -validity 10000 \
             -alias mykey -storepass android123 -keypass android123 \
-            -dname "CN=Amish, OU=Dev, O=Builder, L=Valsad, S=Gujarat, C=IN"
+            -dname "CN=APKForge, OU=Builder, O=Web2APK, L=Valsad, S=Gujarat, C=IN"
 
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
           $BUILD_TOOLS/zipalign -v 4 $APK_IN $APK_ALIGNED
           $BUILD_TOOLS/apksigner sign --ks release.jks --ks-pass pass:android123 \
             --key-pass pass:android123 --out $APK_FINAL $APK_ALIGNED
 
-      - name: Upload Signed APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ github.event.inputs.app_name }}-APK
-          path: app-release-signed.apk
+          # Upload finished APK to public_apks/<build_id>.apk for direct 1-tap download
+          B64_APK=$(base64 -w 0 $APK_FINAL)
+          python3 -c "
+          import json, urllib.request, os
+          token = os.environ['GH_TOKEN']
+          repo = os.environ['REPO']
+          bid = os.environ['BUILD_ID']
+          with open('app-release-signed.apk', 'rb') as f:
+              import base64
+              b64 = base64.b64encode(f.read()).decode('utf-8')
+          req = urllib.request.Request(
+              f'https://api.github.com/repos/{repo}/contents/public_apks/{bid}.apk',
+              data=json.dumps({'message': f'Publish {bid}.apk', 'content': b64}).encode('utf-8'),
+              headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'},
+              method='PUT'
+          )
+          urllib.request.urlopen(req)
+          "
+
+          # Clean up temporary build input files
+          for f in index.html icon.png; do
+            INFO=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/$f")
+            SHA=$(echo "$INFO" | python3 -c "import sys, json; print(json.load(sys.stdin).get('sha', ''))")
+            if [ -n "$SHA" ]; then
+              curl -s -X DELETE -H "Authorization: Bearer $GH_TOKEN" \
+                -d "{\"message\":\"Clean temp $f\",\"sha\":\"$SHA\"}" \
+                "https://api.github.com/repos/$REPO/contents/builds/$BUILD_ID/$f"
+            fi
+          done
