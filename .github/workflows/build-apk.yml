@@ -19,28 +19,38 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-        with:
-          ref: main
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Generate Android WebView Project
+      - name: Fetch Payloads & Generate Android WebView Project
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           PKG_PATH=$(echo "${{ github.event.inputs.package_id }}" | tr '.' '/')
+          mkdir -p payload
           mkdir -p app/src/main/java/$PKG_PATH
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/mipmap-xxxhdpi
           mkdir -p app/src/main/assets
 
+          # Download payload files directly via GitHub API (bypasses SHA-256 git checkout bug)
+          curl -s -f -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/$REPO/contents/payload/index.html" -o payload/index.html || rm -f payload/index.html
+
+          curl -s -f -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/$REPO/contents/payload/icon.png" -o payload/icon.png || rm -f payload/icon.png
+
           # 1. Copy uploaded HTML if present, else fallback to URL redirect
-          if [ -f "payload/index.html" ]; then
+          if [ -s "payload/index.html" ]; then
             cp payload/index.html app/src/main/assets/index.html
             LOAD_TARGET="file:///android_asset/index.html"
           else
@@ -48,7 +58,7 @@ jobs:
           fi
 
           # 2. Copy custom icon if uploaded, else generate a default green square icon
-          if [ -f "payload/icon.png" ]; then
+          if [ -s "payload/icon.png" ]; then
             cp payload/icon.png app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
           else
             python3 -c "from PIL import Image; Image.new('RGBA', (192, 192), (16, 185, 129, 255)).save('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png')"
@@ -110,7 +120,7 @@ jobs:
           </resources>
           EOF
 
-          # 6. Create AndroidManifest.xml (includes Internet, Camera, Mic permissions for WebRTC/QR)
+          # 6. Create AndroidManifest.xml
           cat <<EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -138,7 +148,7 @@ jobs:
           </manifest>
           EOF
 
-          # 7. Create MainActivity.java with full localStorage, file upload & WebRTC support
+          # 7. Create MainActivity.java
           cat <<EOF > app/src/main/java/$PKG_PATH/MainActivity.java
           package ${{ github.event.inputs.package_id }};
 
@@ -204,9 +214,10 @@ jobs:
             -alias mykey -storepass android123 -keypass android123 \
             -dname "CN=Amish, OU=Dev, O=Builder, L=Valsad, S=Gujarat, C=IN"
 
-          BUILD_TOOLS=$(ls -d$ANDROID_HOME/build-tools/* | tail -n 1)
-          $BUILD_TOOLS/zipalign -v 4$APK_IN $APK_ALIGNED$BUILD_TOOLS/apksigner sign --ks release.jks --ks-pass pass:android123 \
-            --key-pass pass:android123 --out $APK_FINAL$APK_ALIGNED
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
+          $BUILD_TOOLS/zipalign -v 4 $APK_IN $APK_ALIGNED
+          $BUILD_TOOLS/apksigner sign --ks release.jks --ks-pass pass:android123 \
+            --key-pass pass:android123 --out $APK_FINAL $APK_ALIGNED
 
       - name: Upload Signed APK Artifact
         uses: actions/upload-artifact@v4
