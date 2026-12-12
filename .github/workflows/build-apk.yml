@@ -40,7 +40,7 @@ jobs:
           mkdir -p app/src/main/res/mipmap-xxxhdpi
           mkdir -p app/src/main/assets
 
-          # Download payload files directly via GitHub API (bypasses SHA-256 git checkout bug)
+          # Download payload files directly via GitHub API
           curl -s -f -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github.raw+json" \
             "https://api.github.com/repos/$REPO/contents/payload/index.html" -o payload/index.html || rm -f payload/index.html
@@ -83,7 +83,7 @@ jobs:
           }
           EOF
 
-          # 4. Create app/build.gradle
+          # 4. Create zero-dependency app/build.gradle (eliminates Kotlin duplicate class errors)
           cat <<EOF > app/build.gradle
           plugins {
               id 'com.android.application'
@@ -108,9 +108,6 @@ jobs:
                   targetCompatibility JavaVersion.VERSION_17
               }
           }
-          dependencies {
-              implementation 'androidx.appcompat:appcompat:1.6.1'
-          }
           EOF
 
           # 5. Create strings.xml
@@ -120,7 +117,7 @@ jobs:
           </resources>
           EOF
 
-          # 6. Create AndroidManifest.xml
+          # 6. Create AndroidManifest.xml (native NoTitleBar theme, zero external dependencies)
           cat <<EOF > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -134,7 +131,7 @@ jobs:
                   android:icon="@mipmap/ic_launcher"
                   android:label="@string/app_name"
                   android:usesCleartextTraffic="true"
-                  android:theme="@style/Theme.AppCompat.NoActionBar">
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
@@ -148,19 +145,19 @@ jobs:
           </manifest>
           EOF
 
-          # 7. Create MainActivity.java
+          # 7. Create MainActivity.java using native android.app.Activity
           cat <<EOF > app/src/main/java/$PKG_PATH/MainActivity.java
           package ${{ github.event.inputs.package_id }};
 
+          import android.app.Activity;
           import android.os.Bundle;
           import android.webkit.PermissionRequest;
           import android.webkit.WebChromeClient;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
-          import androidx.appcompat.app.AppCompatActivity;
 
-          public class MainActivity extends AppCompatActivity {
+          public class MainActivity extends Activity {
               private WebView webView;
 
               @Override
