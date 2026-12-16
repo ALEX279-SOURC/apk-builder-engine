@@ -170,6 +170,8 @@ jobs:
           import android.content.BroadcastReceiver;
           import android.content.ClipData;
           import android.content.ClipboardManager;
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
           import android.content.Context;
           import android.content.Intent;
           import android.content.IntentFilter;
@@ -181,6 +183,7 @@ jobs:
           import android.os.Environment;
           import android.os.Message;
           import android.os.StrictMode;
+          import android.provider.MediaStore;
           import android.util.Base64;
           import android.webkit.CookieManager;
           import android.webkit.GeolocationPermissions;
@@ -200,6 +203,7 @@ jobs:
           import android.widget.Toast;
           import java.io.File;
           import java.io.FileOutputStream;
+          import java.io.OutputStream;
           import java.util.ArrayList;
           import java.util.List;
 
@@ -220,12 +224,14 @@ jobs:
                               : base64Data;
                           byte[] bytes = Base64.decode(cleanBase64, Base64.DEFAULT);
 
+                          String cleanMime = (mimeType != null && !mimeType.isEmpty())
+                              ? mimeType.split(";")[0].trim()
+                              : "application/pdf";
+
                           String ext = "";
-                          if (mimeType != null && !mimeType.isEmpty()) {
-                              String guessed = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType.split(";")[0].trim());
-                              if (guessed != null && !guessed.isEmpty()) {
-                                  ext = "." + guessed;
-                              }
+                          String guessed = MimeTypeMap.getSingleton().getExtensionFromMimeType(cleanMime);
+                          if (guessed != null && !guessed.isEmpty()) {
+                              ext = "." + guessed;
                           }
                           if (ext.isEmpty()) ext = ".pdf";
 
@@ -239,12 +245,33 @@ jobs:
                               safeName = "Download_" + System.currentTimeMillis() + ext;
                           }
 
-                          File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-                          if (!dir.exists()) dir.mkdirs();
-                          File outFile = new File(dir, safeName);
-                          FileOutputStream fos = new FileOutputStream(outFile);
-                          fos.write(bytes);
-                          fos.close();
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                              ContentValues values = new ContentValues();
+                              values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                              values.put(MediaStore.Downloads.MIME_TYPE, cleanMime);
+                              values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                              values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                              ContentResolver resolver = getContentResolver();
+                              Uri itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                              if (itemUri == null) throw new Exception("MediaStore insert failed");
+
+                              try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                                  if (out == null) throw new Exception("Failed to open output stream");
+                                  out.write(bytes);
+                              }
+
+                              values.clear();
+                              values.put(MediaStore.Downloads.IS_PENDING, 0);
+                              resolver.update(itemUri, values, null, null);
+                          } else {
+                              File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                              if (!dir.exists()) dir.mkdirs();
+                              File outFile = new File(dir, safeName);
+                              try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                                  fos.write(bytes);
+                              }
+                          }
 
                           final String finalName = safeName;
                           runOnUiThread(() ->
