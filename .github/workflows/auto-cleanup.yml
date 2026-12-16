@@ -1,0 +1,63 @@
+name: Auto Clean Old Runs & APKs
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Delete APKs and Runs Older Than 5 Minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 -c "
+          import json, urllib.request, os, time
+          from datetime import datetime
+
+          token = os.environ['GH_TOKEN']
+          repo = os.environ['REPO']
+          headers = {'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'}
+          now = time.time()
+
+          try:
+              req = urllib.request.Request(f'https://api.github.com/repos/{repo}/contents/public_apks', headers=headers)
+              files = json.loads(urllib.request.urlopen(req).read().decode('utf-8'))
+              for f in files:
+                  name = f.get('name', '')
+                  if name.startswith('build_') and name.endswith('.apk'):
+                      ts = int(name.split('_')[1]) / 1000.0
+                      if now - ts > 300:
+                          del_req = urllib.request.Request(
+                              f'https://api.github.com/repos/{repo}/contents/public_apks/{name}',
+                              data=json.dumps({'message': f'Auto-clean {name}', 'sha': f['sha']}).encode('utf-8'),
+                              headers=headers,
+                              method='DELETE'
+                          )
+                          urllib.request.urlopen(del_req)
+          except Exception:
+              pass
+
+          try:
+              runs_req = urllib.request.Request(f'https://api.github.com/repos/{repo}/actions/runs?per_page=50', headers=headers)
+              runs = json.loads(urllib.request.urlopen(runs_req).read().decode('utf-8')).get('workflow_runs', [])
+              for r in runs:
+                  if r.get('status') == 'completed':
+                      created = datetime.fromisoformat(r['created_at'].replace('Z', '+00:00')).timestamp()
+                      if now - created > 300:
+                          del_run = urllib.request.Request(
+                              f'https://api.github.com/repos/{repo}/actions/runs/{r[\"id\"]}',
+                              headers=headers,
+                              method='DELETE'
+                          )
+                          urllib.request.urlopen(del_run)
+          except Exception:
+              pass
+          "
+          
