@@ -37,12 +37,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           BUILD_ID: ${{ github.event.inputs.build_id }}
+          APP_NAME: ${{ github.event.inputs.app_name }}
+          PKG_ID: ${{ github.event.inputs.package_id }}
+          TARGET_URL: ${{ github.event.inputs.target_url }}
         run: |
-          pip install -q pillow || sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+          pip install -q pillow || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil)
 
-          PKG_PATH=$(echo "${{ github.event.inputs.package_id }}" | tr '.' '/')
+          PKG_PATH=$(echo "$PKG_ID" | tr '.' '/')
           mkdir -p payload
-          mkdir -p app/src/main/java/$PKG_PATH
+          mkdir -p "app/src/main/java/$PKG_PATH"
           mkdir -p app/src/main/res/values
           mkdir -p app/src/main/res/mipmap-xxxhdpi
           mkdir -p app/src/main/assets
@@ -59,7 +62,7 @@ jobs:
             cp payload/index.html app/src/main/assets/index.html
             LOAD_TARGET="file:///android_asset/index.html"
           else
-            LOAD_TARGET="${{ github.event.inputs.target_url }}"
+            LOAD_TARGET="$TARGET_URL"
           fi
 
           if [ -s "payload/icon.png" ]; then
@@ -68,7 +71,7 @@ jobs:
             python3 -c "from PIL import Image; Image.new('RGBA', (192, 192), (16, 185, 129, 255)).save('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', 'PNG')"
           fi
 
-          cat <<EOF > settings.gradle
+          cat << 'EOF' > settings.gradle
           pluginManagement {
               repositories { google(); mavenCentral(); gradlePluginPortal() }
           }
@@ -80,24 +83,25 @@ jobs:
           include ':app'
           EOF
 
-          cat <<EOF > build.gradle
+          cat << 'EOF' > build.gradle
           plugins {
               id 'com.android.application' version '8.2.2' apply false
           }
           EOF
 
-          cat <<EOF > app/build.gradle
+          VER_CODE=$(date +%s)
+          cat << EOF > app/build.gradle
           plugins {
               id 'com.android.application'
           }
           android {
-              namespace '${{ github.event.inputs.package_id }}'
+              namespace '$PKG_ID'
               compileSdk 34
               defaultConfig {
-                  applicationId '${{ github.event.inputs.package_id }}'
+                  applicationId '$PKG_ID'
                   minSdk 24
                   targetSdk 34
-                  versionCode $(date +%s)
+                  versionCode $VER_CODE
                   versionName "1.0"
               }
               buildTypes {
@@ -112,13 +116,13 @@ jobs:
           }
           EOF
 
-          cat <<EOF > app/src/main/res/values/strings.xml
+          cat << EOF > app/src/main/res/values/strings.xml
           <resources>
-              <string name="app_name">${{ github.event.inputs.app_name }}</string>
+              <string name="app_name">$APP_NAME</string>
           </resources>
           EOF
 
-          cat <<EOF > app/src/main/AndroidManifest.xml
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
@@ -156,8 +160,8 @@ jobs:
           </manifest>
           EOF
 
-          cat <<EOF > app/src/main/java/$PKG_PATH/MainActivity.java
-          package ${{ github.event.inputs.package_id }};
+          echo "package $PKG_ID;" > "app/src/main/java/$PKG_PATH/MainActivity.java"
+          cat << 'EOF' >> "app/src/main/java/$PKG_PATH/MainActivity.java"
 
           import android.Manifest;
           import android.app.Activity;
@@ -570,8 +574,9 @@ jobs:
                           return true;
                       }
                   });
-
-                  webView.loadUrl("$LOAD_TARGET");
+          EOF
+          echo "        webView.loadUrl(\"$LOAD_TARGET\");" >> "app/src/main/java/$PKG_PATH/MainActivity.java"
+          cat << 'EOF' >> "app/src/main/java/$PKG_PATH/MainActivity.java"
               }
 
               private void requestRuntimePermissions() {
