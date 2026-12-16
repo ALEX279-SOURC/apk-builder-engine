@@ -41,8 +41,8 @@ jobs:
                               method='DELETE'
                           )
                           urllib.request.urlopen(del_req)
-          except Exception:
-              pass
+          except Exception as e:
+              print('APK cleanup:', e)
 
           try:
               runs_req = urllib.request.Request(f'https://api.github.com/repos/{repo}/actions/runs?per_page=50', headers=headers)
@@ -57,7 +57,6 @@ jobs:
                               method='DELETE'
                           )
                           urllib.request.urlopen(del_run)
-          except Exception:
-              pass
+          except Exception as e:
+              print('Runs cleanup:', e)
           "
-          
